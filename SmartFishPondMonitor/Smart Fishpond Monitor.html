@@ -1,0 +1,337 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Smart Fishpond Monitor</title>
+<meta name="claude:search" content="Interactive prototype of a local Wi-Fi fishpond monitor built around an ESP32. It shows a phone dashboard and a small OLED preview, plus a test bench to simulate water-level probes, temperature, humidity, light, motion, a lost Wi-Fi link and a sensor fault. An administrator PIN unlocks threshold settings. Looks like an instrument panel in pond greens.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: dashboard and OLED on the left, test bench, admin and event log on the right; stacks below 840px. */
+:root{
+  --bg:#e9efec; --surface:#ffffff; --surface-2:#f3f7f5; --line:#cfdad5;
+  --fg:#12221d; --muted:#52645e; --accent:#0e7466; --accent-fg:#ffffff;
+  --ok:#157a3d; --warn:#a85a00; --crit:#b42318;
+  --ok-bg:#e1f3e7; --warn-bg:#fdeed7; --crit-bg:#fde4e1;
+  --font-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0c1613; --surface:#13231e; --surface-2:#1a2d27; --line:#27403a;
+    --fg:#e3efea; --muted:#9bb2aa; --accent:#3fc2ad; --accent-fg:#06201b;
+    --ok:#5bd68a; --warn:#f0a347; --crit:#ff8a7d;
+    --ok-bg:#16352a; --warn-bg:#3a2a12; --crit-bg:#401d19; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0c1613; --surface:#13231e; --surface-2:#1a2d27; --line:#27403a;
+  --fg:#e3efea; --muted:#9bb2aa; --accent:#3fc2ad; --accent-fg:#06201b;
+  --ok:#5bd68a; --warn:#f0a347; --crit:#ff8a7d;
+  --ok-bg:#16352a; --warn-bg:#3a2a12; --crit-bg:#401d19; color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:15px;line-height:1.45;
+  padding-block:20px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+h1{font-size:1.5rem;margin:0;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:.78rem;margin:0 0 12px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:600}
+p{margin:0}
+.head{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;justify-content:space-between}
+.note{color:var(--muted);font-size:.85rem}
+.tag{font-family:var(--font-mono);font-size:.72rem;border:1px solid var(--line);border-radius:4px;padding:2px 7px;color:var(--muted);background:var(--surface)}
+.grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:18px;align-items:start}
+.col{display:flex;flex-direction:column;gap:18px;min-width:0}
+@media (max-width:840px){.grid{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.dash-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px;align-items:baseline;margin-bottom:12px}
+.dash-title{font-weight:600;letter-spacing:.04em;font-size:1rem}
+.link{font-family:var(--font-mono);font-size:.75rem;color:var(--muted);display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block}
+.dot.off{background:var(--warn)}
+.banner{border-radius:8px;padding:12px 14px;display:flex;gap:10px;align-items:center;font-weight:600;border:1px solid transparent;margin-bottom:12px}
+.banner small{display:block;font-weight:400;font-size:.8rem;opacity:.85}
+.banner .lvl{font-family:var(--font-mono);font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;padding:3px 8px;border-radius:4px;border:1px solid currentColor;white-space:nowrap}
+.banner.ok{background:var(--ok-bg);color:var(--ok)}
+.banner.warn{background:var(--warn-bg);color:var(--warn)}
+.banner.crit{background:var(--crit-bg);color:var(--crit)}
+.stale-note{display:none;margin-bottom:12px;font-size:.85rem;color:var(--warn);background:var(--warn-bg);border-radius:8px;padding:8px 12px}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tile{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.tile .k{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+.tile .v{font-size:1.05rem;font-weight:600;margin-top:2px;overflow-wrap:anywhere}
+.tile .v.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-weight:500;font-size:1.35rem}
+.tile.flag .v{color:var(--warn)}
+.tile.wide{grid-column:1/-1}
+.stale .tiles,.stale .banner{opacity:.5}
+.stale .stale-note{display:block}
+.age{font-family:var(--font-mono);font-size:.75rem;color:var(--muted);margin-top:10px;font-variant-numeric:tabular-nums}
+.admin-row{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px;font-size:.85rem;color:var(--muted)}
+/* OLED */
+.oled-frame{background:#05080a;border-radius:10px;padding:14px;border:1px solid #20302b}
+.oled{aspect-ratio:2/1;max-width:100%;background:#000;border:1px solid #14221e;border-radius:3px;padding:8px 12px;
+  font-family:var(--font-mono);font-size:clamp(.72rem,2.6vw,1rem);line-height:1.5;color:#7fe8ff;display:flex;flex-direction:column;justify-content:space-between;
+  text-shadow:0 0 6px rgba(127,232,255,.35);white-space:pre;overflow:hidden}
+.oled .st{border-top:1px solid #1f5560;padding-top:3px}
+/* controls */
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px 12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+.ctl:last-of-type{border-bottom:0}
+.ctl label{font-size:.9rem}
+.ctl .val{font-family:var(--font-mono);font-size:.8rem;color:var(--muted);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+button,input[type=password],input[type=number],select{font:inherit;color:var(--fg)}
+button{background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=password],input[type=number],select{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 8px;width:100%;min-width:0}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+fieldset:disabled{opacity:.5}
+.msg{font-size:.85rem;min-height:1.2em;margin-top:6px}
+.msg.bad{color:var(--crit)} .msg.good{color:var(--ok)}
+ul.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:.85rem}
+ul.log li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px}
+ul.log time{font-family:var(--font-mono);color:var(--muted);font-size:.78rem;font-variant-numeric:tabular-nums}
+.legend{width:100%;border-collapse:collapse;font-size:.85rem}
+.legend td{padding:5px 0;border-bottom:1px solid var(--line)}
+.legend td:first-child{font-family:var(--font-mono);color:var(--muted);padding-right:12px;white-space:nowrap}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:no-preference){.banner,.tile{transition:background .25s,opacity .25s,color .25s}}
+</style>
+
+<div class="wrap">
+  <div class="head">
+    <h1>Smart Fishpond Monitor</h1>
+    <span class="tag">Prototype · simulated values, not measurements</span>
+  </div>
+  <p class="note">Use the test bench to change what the sensors "read". The OLED and the dashboard pick up changes on the next reading cycle, just as the ESP32 firmware would.</p>
+
+  <div class="grid">
+    <div class="col">
+      <section class="panel" id="dash" aria-label="Dashboard">
+        <h2>Local dashboard · phone or computer</h2>
+        <div class="dash-top">
+          <span class="dash-title">SMART FISHPOND MONITOR</span>
+          <span class="link"><span class="dot" id="linkdot"></span><span id="linktxt">LOCAL WI-FI • CONNECTED</span></span>
+        </div>
+        <div class="stale-note" id="stalenote"></div>
+        <div class="banner ok" id="banner" role="status">
+          <span class="lvl" id="lvl">OK</span>
+          <span><span id="bannertxt">Starting…</span><small id="bannersub"></small></span>
+        </div>
+        <div class="tiles" id="tiles">
+          <div class="tile" id="t-w1"><div class="k">Water sensor 1</div><div class="v" id="v-w1">–</div></div>
+          <div class="tile" id="t-w2"><div class="k">Water sensor 2</div><div class="v" id="v-w2">–</div></div>
+          <div class="tile" id="t-temp"><div class="k">Air temperature</div><div class="v num" id="v-temp">–</div></div>
+          <div class="tile" id="t-hum"><div class="k">Air humidity</div><div class="v num" id="v-hum">–</div></div>
+          <div class="tile" id="t-light"><div class="k">Light</div><div class="v" id="v-light">–</div></div>
+          <div class="tile" id="t-motion"><div class="k">Motion</div><div class="v" id="v-motion">–</div></div>
+        </div>
+        <div class="age" id="age">Updated – s ago</div>
+        <div class="admin-row"><strong>Administrator</strong> · Threshold settings / authorized access only (see panel on the right)</div>
+      </section>
+
+      <section class="panel" aria-label="OLED preview">
+        <h2>OLED on the device (128 × 64)</h2>
+        <div class="oled-frame"><div class="oled" id="oled" aria-live="off"></div></div>
+        <p class="note" style="margin-top:10px">The OLED keeps updating when the phone loses Wi-Fi. Turn off "Phone on Wi-Fi" in the test bench to see the dashboard go stale while the OLED carries on.</p>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel" aria-label="Test bench">
+        <h2>Test bench · simulate the sensors</h2>
+        <div class="row" style="margin-bottom:8px" role="group" aria-label="Water level presets">
+          <button type="button" data-preset="none">Both dry</button>
+          <button type="button" data-preset="lower">Lower wet</button>
+          <button type="button" data-preset="both">Both wet</button>
+          <button type="button" data-preset="upper">Upper wet only</button>
+        </div>
+        <div class="ctl"><label for="w1">Water sensor 1 (lower level) wet</label><input type="checkbox" id="w1" checked></div>
+        <div class="ctl"><label for="w2">Water sensor 2 (upper level) wet</label><input type="checkbox" id="w2"></div>
+        <div class="ctl"><label for="temp">Air temperature <span class="val" id="o-temp"></span></label><input type="range" id="temp" min="15" max="42" step="1" value="29"></div>
+        <div class="ctl"><label for="hum">Air humidity <span class="val" id="o-hum"></span></label><input type="range" id="hum" min="20" max="100" step="1" value="70"></div>
+        <div class="ctl"><label for="light">Light level <span class="val" id="o-light"></span></label><input type="range" id="light" min="0" max="100" step="1" value="80"></div>
+        <div class="ctl"><label for="motion">Motion detected</label><input type="checkbox" id="motion"></div>
+        <div class="ctl"><label for="fault">Air sensor fault (no valid reading)</label><input type="checkbox" id="fault"></div>
+        <div class="ctl"><label for="wifi">Phone on Wi-Fi</label><input type="checkbox" id="wifi" checked></div>
+      </section>
+
+      <section class="panel" aria-label="Administrator">
+        <h2>Administrator · threshold settings</h2>
+        <form id="loginform" class="row" style="flex-wrap:nowrap;align-items:flex-start">
+          <div style="flex:1;min-width:0"><label for="pin" class="note">PIN (demo PIN: 1234)</label><input type="password" id="pin" autocomplete="off" inputmode="numeric"></div>
+          <button type="submit" class="primary" id="loginbtn" style="margin-top:22px">Sign in</button>
+        </form>
+        <div class="msg" id="loginmsg"></div>
+        <fieldset id="settings" disabled>
+          <div class="ctl"><label for="c-interval">Reading interval</label>
+            <select id="c-interval"><option value="2">2 s</option><option value="3" selected>3 s</option><option value="4">4 s</option><option value="5">5 s</option></select></div>
+          <div class="ctl"><label for="c-high">High air temp warning (°C)</label><input type="number" id="c-high" value="34" min="25" max="45"></div>
+          <div class="ctl"><label for="c-low">Low air temp warning (°C)</label><input type="number" id="c-low" value="22" min="10" max="30"></div>
+          <div class="ctl"><label for="c-stale">Stale after (missed cycles)</label><input type="number" id="c-stale" value="3" min="2" max="10"></div>
+          <div class="row" style="margin-top:8px"><button type="button" class="primary" id="save">Save settings</button><button type="button" id="logout">Sign out</button></div>
+        </fieldset>
+        <div class="msg" id="savemsg"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="grid">
+    <section class="panel" aria-label="Status logic">
+      <h2>Water-level logic</h2>
+      <div class="scroll"><table class="legend">
+        <tr><td>Both dry</td><td>Low water level</td></tr>
+        <tr><td>Lower wet only</td><td>Normal</td></tr>
+        <tr><td>Both wet</td><td>High water level, inspect pond</td></tr>
+        <tr><td>Upper wet only</td><td>Check sensor (the reading is contradictory)</td></tr>
+      </table></div>
+      <p class="note" style="margin-top:10px" id="rulenote"></p>
+    </section>
+    <section class="panel" aria-label="Event log">
+      <h2>Event log (device)</h2>
+      <ul class="log" id="log"></ul>
+    </section>
+  </div>
+</div>
+
+<script>
+(function(){
+  var $ = function(id){return document.getElementById(id);};
+  var cfg = {interval:3, tempHigh:34, tempLow:22, staleCycles:3};
+  var admin = false;
+  var lastSampleAt = 0, dashAt = 0, dashSnap = null, lastStatus = '';
+
+  function inputs(){
+    return {w1:$('w1').checked, w2:$('w2').checked, temp:+$('temp').value, hum:+$('hum').value,
+            light:+$('light').value, motion:$('motion').checked, fault:$('fault').checked};
+  }
+  function lightLabel(v){return v>=66?'Bright':(v>=33?'Dim':'Dark');}
+  function evaluate(s){
+    var wl = s.w1 ? (s.w2 ? 'both' : 'lower') : (s.w2 ? 'upper' : 'none');
+    var out = {wl:wl, lvl:'ok', text:'Normal', sub:'All readings in range', short:'OK'};
+    if(wl==='upper'){out.lvl='warn';out.text='Check water sensors';out.sub='Upper probe wet while lower is dry';out.short='CHECK SENSOR';}
+    else if(wl==='both'){out.lvl='crit';out.text='High water level – inspect pond';out.sub='Both probes wet';out.short='HIGH WATER';}
+    else if(wl==='none'){out.lvl='warn';out.text='Low water level – inspect pond';out.sub='Both probes dry';out.short='LOW WATER';}
+    else if(s.fault){out.lvl='warn';out.text='Invalid air reading – check sensor';out.sub='Not shown as normal';out.short='AIR SENSOR';}
+    else if(s.temp>cfg.tempHigh){out.lvl='warn';out.text='High air temperature';out.sub=s.temp+' °C is above '+cfg.tempHigh+' °C';out.short='HIGH TEMP';}
+    else if(s.temp<cfg.tempLow){out.lvl='warn';out.text='Low air temperature';out.sub=s.temp+' °C is below '+cfg.tempLow+' °C';out.short='LOW TEMP';}
+    return out;
+  }
+  function stamp(){
+    var d=new Date();
+    return [d.getHours(),d.getMinutes(),d.getSeconds()].map(function(n){return String(n).padStart(2,'0');}).join(':');
+  }
+  function addLog(msg){
+    var ul=$('log'), li=document.createElement('li'), t=document.createElement('time'), m=document.createElement('span');
+    t.textContent=stamp(); m.textContent=msg; li.appendChild(t); li.appendChild(m);
+    ul.insertBefore(li, ul.firstChild);
+    while(ul.children.length>8){ul.removeChild(ul.lastChild);}
+  }
+  function pad(str,n){str=String(str);return str.length>=n?str:str+new Array(n-str.length+1).join(' ');}
+
+  function renderOled(s, ev){
+    var t = s.fault ? 'T --' : 'T '+s.temp+'C';
+    var h = s.fault ? 'H --' : 'H '+s.hum+'%';
+    var wtxt = {none:'LOW',lower:'NORMAL',both:'HIGH',upper:'CHECK'}[ev.wl];
+    $('oled').textContent =
+      'WATER '+wtxt+'\n'+
+      pad(t,9)+h+'\n'+
+      pad('LIGHT '+lightLabel(s.light).toUpperCase(),14)+(s.motion?'MOTION':'')+'\n'+
+      '> '+ev.short;
+    $('oled').innerHTML = $('oled').textContent.split('\n').map(function(l,i){
+      var d=document.createElement('div'); d.textContent=l; if(i===3){d.className='st';} return d.outerHTML;
+    }).join('');
+  }
+  function renderDash(s, ev){
+    var b=$('banner'); b.className='banner '+ev.lvl;
+    $('lvl').textContent = ev.lvl==='ok'?'OK':(ev.lvl==='warn'?'Warning':'Alert');
+    $('bannertxt').textContent=ev.text; $('bannersub').textContent=ev.sub;
+    $('bannersub').style.display='block';
+    $('v-w1').textContent = s.w1 ? 'Wet at lower reference level' : 'Dry';
+    $('v-w2').textContent = s.w2 ? 'Wet at upper reference level' : 'Dry';
+    $('t-w2').className = 'tile'+(ev.wl==='upper'?' flag':'');
+    $('v-temp').textContent = s.fault ? 'Invalid' : s.temp+' °C';
+    $('v-hum').textContent = s.fault ? 'Invalid' : s.hum+'% RH';
+    $('t-temp').className = 'tile'+(s.fault?' flag':''); $('t-hum').className='tile'+(s.fault?' flag':'');
+    $('v-light').textContent = lightLabel(s.light);
+    $('v-motion').textContent = s.motion ? 'Motion detected' : 'No motion detected';
+  }
+  function sample(now){
+    var s=inputs(), ev=evaluate(s);
+    lastSampleAt=now;
+    renderOled(s,ev);
+    if(ev.short!==lastStatus){addLog('Status: '+ev.text); lastStatus=ev.short;}
+    if($('wifi').checked){dashSnap={s:s,ev:ev}; dashAt=now; renderDash(s,ev);}
+  }
+  function tick(){
+    var now=Date.now();
+    if(now-lastSampleAt >= cfg.interval*1000){sample(now);}
+    var age=(now-dashAt)/1000;
+    var limit=cfg.interval*cfg.staleCycles;
+    var stale = age>limit;
+    $('dash').className = 'panel'+(stale?' stale':'');
+    $('age').textContent = 'Updated '+Math.floor(age)+' s ago · every '+cfg.interval+' s';
+    var on=$('wifi').checked;
+    $('linkdot').className='dot'+(on?'':' off');
+    $('linktxt').textContent = on ? 'LOCAL WI-FI • CONNECTED' : 'LOCAL WI-FI • DISCONNECTED';
+    if(stale){$('stalenote').textContent='No new data for '+Math.floor(age)+' s (limit '+limit+' s). Readings below may be out of date.';}
+    $('rulenote').textContent='A warning shows by the next reading cycle, at most '+cfg.interval+' s after a threshold is crossed. Data counts as stale after '+limit+' s without an update.';
+  }
+
+  function outputs(){
+    $('o-temp').textContent=$('temp').value+' °C';
+    $('o-hum').textContent=$('hum').value+'% RH';
+    $('o-light').textContent=lightLabel(+$('light').value);
+  }
+  ['temp','hum','light'].forEach(function(id){$(id).addEventListener('input',outputs);});
+  ['w1','w2','motion','fault'].forEach(function(id){
+    $(id).addEventListener('change',function(){addLog('Test bench: '+id+' set to '+(this.checked?'on':'off'));});
+  });
+  $('wifi').addEventListener('change',function(){
+    addLog(this.checked?'Phone reconnected to Wi-Fi':'Phone lost Wi-Fi (device keeps running)');
+    if(this.checked){sample(Date.now());}
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(btn){
+    btn.addEventListener('click',function(){
+      var p=btn.getAttribute('data-preset');
+      $('w1').checked=(p==='lower'||p==='both'); $('w2').checked=(p==='upper'||p==='both');
+      addLog('Test bench: water preset "'+btn.textContent+'"');
+    });
+  });
+
+  // Admin
+  var failed=0;
+  $('loginform').addEventListener('submit',function(e){
+    e.preventDefault();
+    if($('pin').value==='1234'){
+      admin=true; failed=0; $('settings').disabled=false; $('pin').value='';
+      $('loginmsg').className='msg good'; $('loginmsg').textContent='Signed in as administrator.';
+      addLog('Administrator signed in');
+    } else {
+      failed++; $('pin').value='';
+      $('loginmsg').className='msg bad'; $('loginmsg').textContent='Wrong PIN. Settings stay locked.'+(failed>=3?' (A real build would add a delay after repeated failures.)':'');
+      addLog('Rejected sign-in attempt');
+    }
+  });
+  $('logout').addEventListener('click',function(){
+    admin=false; $('settings').disabled=true; $('loginmsg').className='msg'; $('loginmsg').textContent='Signed out.'; $('savemsg').textContent='';
+    addLog('Administrator signed out');
+  });
+  $('save').addEventListener('click',function(){
+    if(!admin){return;}
+    var hi=+$('c-high').value, lo=+$('c-low').value, st=+$('c-stale').value, iv=+$('c-interval').value;
+    var m=$('savemsg');
+    if(!(hi>lo)){m.className='msg bad'; m.textContent='High threshold must be above the low threshold.'; return;}
+    if(!(st>=2&&st<=10)){m.className='msg bad'; m.textContent='Stale limit must be 2 to 10 cycles.'; return;}
+    cfg={interval:iv,tempHigh:hi,tempLow:lo,staleCycles:st};
+    m.className='msg good'; m.textContent='Saved. New thresholds apply from the next reading.';
+    addLog('Settings changed by administrator');
+    sample(Date.now());
+  });
+
+  outputs(); addLog('Device started: sensors, display and Wi-Fi ready');
+  sample(Date.now()); tick(); setInterval(tick,250);
+})();
+</script>
+
+</body></html>
